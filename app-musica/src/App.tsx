@@ -526,17 +526,10 @@ export const OPCIONES_FORMATO: OpcionFormatoDescarga[] = [
   {
     id: 'mp3',
     seccion: 'musica',
-    titulo: 'MP3 clásico',
-    subtitulo: 'MP3 (160 Kbps), compatible con altavoces Bluetooth, teléfonos móviles, automóviles, relojes, etc.',
-    pesoAprox: '1,6 MB'
-  },
-  {
-    id: 'mp3_320',
-    seccion: 'musica',
-    titulo: 'MP3 clásico (320K)',
-    badge: 'Alta Calidad',
-    subtitulo: 'Compatible con bocina Bluetooth, teléfono móvil, coche, reloj, etc.',
-    pesoAprox: '3,3 MB'
+    titulo: 'Mejor calidad disponible',
+    badge: 'Audio HD',
+    subtitulo: 'Entrega el mejor stream de audio disponible del proveedor (M4A o MP3) sin recodificar.',
+    pesoAprox: '2,5 MB'
   },
   // Video
   {
@@ -1315,6 +1308,8 @@ function App() {
     artist?: string;
     thumbnail?: string;
     formato?: string;
+    calidad?: string;
+    formatoReal?: string;
   } | null>(null);
   const [resultadosBusqueda, setResultadosBusqueda] = useState<ResultadoBusqueda[]>([]);
   const [buscandoCanciones, setBuscandoCanciones] = useState(false);
@@ -5100,7 +5095,10 @@ function App() {
 
     try {
       let resAudio: Response | null = null;
-      let dataEnlace: { downloadUrl?: string; mensaje?: string; error?: string } | null = null;
+      let dataEnlace: { downloadUrl?: string; mensaje?: string; error?: string; proveedoresProbados?: any[]; calidad?: string; formatoReal?: string; proveedor?: string } | null = null;
+      let noDisponibleEnProveedores = false;
+      let servidorNoDisponible = false;
+      let sinConexion = typeof navigator !== 'undefined' && navigator.onLine === false;
 
       // Resolver ID real de YouTube si la canción proviene de búsqueda Apple iTunes u otro proveedor sin ID directo
       let resolvedVideoId = item.videoId;
@@ -5133,20 +5131,36 @@ function App() {
       const rutaEnlace = `/api/obtener-enlace?q=${encodeURIComponent(item.title)}&videoId=${encodeURIComponent(resolvedVideoId || item.videoId)}&seconds=${item.seconds}&artist=${encodeURIComponent(item.artist)}&formato=${encodeURIComponent(formatoElegido)}`;
       const urlEnlace = obtenerUrlApi(rutaEnlace);
 
-      if (urlEnlace) {
+      if (urlEnlace && !sinConexion) {
         try {
           setTextoDescarga('Obteniendo enlace directo del proveedor...');
-          dataEnlace = await fetchJsonSeguro<{ downloadUrl?: string }>(urlEnlace, {
+          dataEnlace = await fetchJsonSeguro<{ downloadUrl?: string; mensaje?: string; error?: string; proveedoresProbados?: any[]; calidad?: string; formatoReal?: string; proveedor?: string }>(urlEnlace, {
             signal: controller.signal
           }, 60000);
         } catch (errEnlace: any) {
           if (controller.signal.aborted) throw errEnlace;
           console.warn('[Descarga]: Intento 1 /api/obtener-enlace falló:', errEnlace.message || errEnlace);
+          if ((typeof navigator !== 'undefined' && navigator.onLine === false) || errEnlace?.name === 'TypeError' || /failed to fetch|networkerror|network request failed/i.test(errEnlace?.message || '')) {
+            sinConexion = true;
+          } else if (errEnlace?.status === 502 && Array.isArray(errEnlace?.proveedoresProbados)) {
+            noDisponibleEnProveedores = true;
+            dataEnlace = errEnlace.data || { error: errEnlace.message, proveedoresProbados: errEnlace.proveedoresProbados };
+          } else if (errEnlace?.status >= 500 || /html|timeout|tiempo de espera/i.test(errEnlace?.message || '')) {
+            servidorNoDisponible = true;
+          }
         }
       }
 
       // Si obtuvimos downloadUrl, avanzar al Paso 2 y descargar stream
       if (dataEnlace && dataEnlace.downloadUrl) {
+        if (dataEnlace.calidad || dataEnlace.formatoReal) {
+          const { calidad, formatoReal } = dataEnlace;
+          setInfoPistaDescarga((prev) => prev ? {
+            ...prev,
+            ...(calidad ? { calidad } : {}),
+            ...(formatoReal ? { formatoReal } : {})
+          } : prev);
+        }
         setPasoDescarga(2);
         setTextoDescarga(esVideo ? 'Procesando Video MP4...' : 'Descargando y convirtiendo MP3...');
 
@@ -5162,11 +5176,15 @@ function App() {
           } catch (errProxy: any) {
             if (controller.signal.aborted) throw errProxy;
             console.warn('[Descarga]: proxy-stream no respondió, intentando origen directo...');
+            if ((typeof navigator !== 'undefined' && navigator.onLine === false) || errProxy?.name === 'TypeError') {
+              sinConexion = true;
+            }
           }
         }
 
         // 1.B. Fallback: Conectar directamente con el origen si proxy-stream falló y rawDownloadUrl es una URL externa directa
         if (
+          !sinConexion &&
           (!resAudio || !resAudio.ok || (resAudio.headers.get('content-type') || '').toLowerCase().includes('text/html')) &&
           rawDownloadUrl.startsWith('http') &&
           !rawDownloadUrl.includes('/api/proxy-stream')
@@ -5182,7 +5200,7 @@ function App() {
       }
 
       // -----------------------------------------------------------------------
-      // INTENTO 2 (Reintento Automático): Si el intento 1 falló, probar /api/descargar-cancion
+      // INTENTO 2 (Reintento Automático): Solo si NO hubo 502 con proveedoresProbados ni falta de conexión
       // -----------------------------------------------------------------------
       const esAudioValido = Boolean(
         resAudio &&
@@ -5190,7 +5208,7 @@ function App() {
         !((resAudio.headers.get('content-type') || '').toLowerCase().includes('text/html'))
       );
 
-      if (!esAudioValido) {
+      if (!esAudioValido && !noDisponibleEnProveedores && !sinConexion) {
         console.warn('[Descarga]: Aplicando REINTENTO AUTOMÁTICO vía /api/descargar-cancion...');
         setTextoDescarga('Reintentando con canal directo del servidor...');
 
@@ -5203,10 +5221,24 @@ function App() {
             if (resAudio && resAudio.ok && !((resAudio.headers.get('content-type') || '').toLowerCase().includes('text/html'))) {
               setPasoDescarga(2);
               setTextoDescarga(esVideo ? 'Procesando Video MP4...' : 'Procesando MP3...');
+            } else if (resAudio && resAudio.status === 502) {
+              const errJson2 = await resAudio.clone().json().catch(() => null);
+              if (Array.isArray(errJson2?.proveedoresProbados)) {
+                noDisponibleEnProveedores = true;
+              } else {
+                servidorNoDisponible = true;
+              }
+            } else if (resAudio && resAudio.status >= 500) {
+              servidorNoDisponible = true;
             }
           } catch (errDescarga: any) {
             if (controller.signal.aborted) throw errDescarga;
             console.warn('[Descarga]: Reintento directo /api/descargar-cancion falló:', errDescarga);
+            if ((typeof navigator !== 'undefined' && navigator.onLine === false) || errDescarga?.name === 'TypeError' || /failed to fetch|networkerror/i.test(errDescarga?.message || '')) {
+              sinConexion = true;
+            } else {
+              servidorNoDisponible = true;
+            }
           }
         }
       }
@@ -5220,7 +5252,7 @@ function App() {
         !((resAudio.headers.get('content-type') || '').toLowerCase().includes('text/html'))
       );
 
-      if (!audioValidoTrasIntento2B) {
+      if (!audioValidoTrasIntento2B && !noDisponibleEnProveedores && !sinConexion) {
         console.warn('[Descarga]: Forzando pipeline a través de /api/proxy-stream con reintentos...');
         setTextoDescarga('Extrayendo pista completa con resolvedor universal...');
         const proxyUniversal = obtenerUrlApi(
@@ -5232,16 +5264,40 @@ function App() {
             if (resAudio && resAudio.ok && !((resAudio.headers.get('content-type') || '').toLowerCase().includes('text/html'))) {
               setPasoDescarga(2);
               setTextoDescarga(esVideo ? 'Procesando Video MP4...' : 'Procesando MP3...');
+            } else if (resAudio && resAudio.status === 502) {
+              const errJson2B = await resAudio.clone().json().catch(() => null);
+              if (Array.isArray(errJson2B?.proveedoresProbados)) {
+                noDisponibleEnProveedores = true;
+              } else {
+                servidorNoDisponible = true;
+              }
+            } else if (resAudio && resAudio.status >= 500) {
+              servidorNoDisponible = true;
             }
           } catch (errUniv: any) {
             if (controller.signal.aborted) throw errUniv;
             console.warn('[Descarga]: Fallback proxy-stream universal falló:', errUniv);
+            if ((typeof navigator !== 'undefined' && navigator.onLine === false) || errUniv?.name === 'TypeError' || /failed to fetch|networkerror/i.test(errUniv?.message || '')) {
+              sinConexion = true;
+            } else {
+              servidorNoDisponible = true;
+            }
           }
         }
       }
 
       if (!resAudio || !resAudio.ok) {
-        let mensajeServidor = dataEnlace?.mensaje || '';
+        if (sinConexion || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+          throw new Error('Sin conexión a internet. Verifica tu red e intenta de nuevo.');
+        }
+        if (noDisponibleEnProveedores) {
+          throw new Error('Esta canción no está disponible para descarga en este momento.');
+        }
+        if (servidorNoDisponible) {
+          throw new Error('El servidor no está disponible temporalmente. Intenta más tarde.');
+        }
+
+        let mensajeServidor = dataEnlace?.mensaje || dataEnlace?.error || '';
         if (!mensajeServidor && resAudio) {
           try {
             const errJson = await resAudio.clone().json().catch(() => null);
@@ -5250,7 +5306,7 @@ function App() {
         }
         throw new Error(
           mensajeServidor ||
-          'No se pudo extraer la pista completa. El servidor o los proveedores externos están ocupados temporalmente. Por favor, intenta de nuevo.'
+          'El servidor no está disponible temporalmente. Intenta más tarde.'
         );
       }
 
@@ -5479,8 +5535,8 @@ function App() {
         resAudio = await fetchConTimeout(urlDescarga, {}, 55000);
       } catch (_) {}
 
-      // 404 = "Audio oficial de estudio no disponible": no repetir la búsqueda (Cero Relleno)
-      if (resAudio && resAudio.status === 404) return null;
+      // 502 con proveedoresProbados (o 404 legacy) = "Audio oficial de estudio no disponible": no repetir la búsqueda (Cero Relleno)
+      if (resAudio && (resAudio.status === 404 || resAudio.status === 502)) return null;
 
       if (
         !resAudio ||
@@ -8320,7 +8376,12 @@ function App() {
                     padding: '2px 8px',
                     borderRadius: '6px'
                   }}>
-                    {(infoPistaDescarga.formato || 'MP3').toUpperCase()} • 320 KBPS
+                    {infoPistaDescarga.formatoReal || infoPistaDescarga.calidad
+                      ? [
+                          infoPistaDescarga.formatoReal ? infoPistaDescarga.formatoReal.toUpperCase() : null,
+                          infoPistaDescarga.calidad ? infoPistaDescarga.calidad.toUpperCase() : null
+                        ].filter(Boolean).join(' • ')
+                      : 'Audio HD'}
                   </span>
                 </div>
               </div>
@@ -8827,7 +8888,7 @@ function App() {
                   </div>
                   <div className="spotify-quick-info">
                     <p className="spotify-quick-title">Descargar Música</p>
-                    <p className="spotify-quick-sub">Buscador MP3 320kbps</p>
+                    <p className="spotify-quick-sub">Buscador Audio HD</p>
                   </div>
                 </div>
               </>
@@ -9240,7 +9301,7 @@ function App() {
               <span className="hero-subtitle-badge">
                 <span>⚡ SPOTIFY PRO SEARCH</span>
                 <span>•</span>
-                <span>MP3 320 KBPS</span>
+                <span>AUDIO HD</span>
               </span>
               <span style={{ fontSize: '12px', color: '#1ed760', fontWeight: '700' }}>
                 Offline Ready 📥

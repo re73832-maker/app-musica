@@ -9,11 +9,11 @@ export default defineConfig({
       registerType: 'prompt',
       injectRegister: null,
       workbox: {
-        cacheId: 'app-musica-v5.3.0',
+        cacheId: 'app-musica-v5.3.1',
         cleanupOutdatedCaches: true,
         clientsClaim: true,
         skipWaiting: true,
-        globPatterns: ['**/*.{js,css,html,ico,png,svg,webmanifest,json}'],
+        globPatterns: ['**/*.{js,css,html,ico,png,svg,webmanifest,json,jpg,jpeg,webp}'],
         navigateFallback: '/index.html',
         navigateFallbackDenylist: [/^\/api/],
         runtimeCaching: [

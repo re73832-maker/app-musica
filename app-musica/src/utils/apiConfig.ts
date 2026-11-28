@@ -177,6 +177,22 @@ export async function fetchConTimeout(
   }
 }
 
+export class HttpJsonError extends Error {
+  status: number;
+  data: any;
+  proveedoresProbados?: Array<{ proveedor: string; resultado: string; detalle?: string }>;
+
+  constructor(message: string, status: number, data?: any) {
+    super(message);
+    this.name = 'HttpJsonError';
+    this.status = status;
+    this.data = data;
+    if (Array.isArray(data?.proveedoresProbados)) {
+      this.proveedoresProbados = data.proveedoresProbados;
+    }
+  }
+}
+
 /**
  * Ejecuta una petición HTTP asegurando respuesta JSON válida con validación de tipo Content-Type
  */
@@ -196,7 +212,9 @@ export async function fetchJsonSeguro<T>(
   const resp = await fetchConTimeout(input, opciones, timeoutMs);
 
   if (!resp.ok) {
-    throw new Error(`HTTP ${resp.status}`);
+    const errJson = await resp.json().catch(() => null);
+    const msg = errJson?.mensaje || errJson?.error || `HTTP ${resp.status}`;
+    throw new HttpJsonError(typeof msg === 'string' ? msg : `HTTP ${resp.status}`, resp.status, errJson);
   }
 
   const contentType = (resp.headers.get('content-type') || '').toLowerCase();
